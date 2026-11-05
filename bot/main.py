@@ -59,6 +59,10 @@ async def _background_cleanup() -> None:
 
         cleaned_api = 0
         for f in glob.glob(_BOT_API_GLOB, recursive=True):
+            # *.binlog — это база самого bot-api (tqueue.binlog, td.binlog), не наши файлы.
+            # если удалить их, пока они не менялись > часа, bot-api падает с Signal 6
+            if ".binlog" in os.path.basename(f):
+                continue
             try:
                 if os.path.isfile(f) and os.path.getmtime(f) < api_cutoff:
                     os.remove(f)
