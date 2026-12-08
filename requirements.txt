@@ -3,7 +3,7 @@ aiogram==3.26.0
 SQLAlchemy==2.0.38
 asyncpg==0.30.0
 alembic==1.14.1
-yt-dlp==2025.3.31
+yt-dlp==2026.12.6
 pydantic-settings==2.8.1
 
 # Instagram private API — эмулирует мобильное приложение (Stories, посты, аватарки)

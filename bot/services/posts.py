@@ -31,6 +31,11 @@ def is_post_url(url: str) -> bool:
     return bool(re.search(r"instagram\.com/(p|reel|reels|tv)/[\w\-]+", url))
 
 
+def is_reel_url(url: str) -> bool:
+    """Reels/IGTV — по определению видео, фото по такой ссылке быть не может"""
+    return bool(re.search(r"instagram\.com/(?:[\w.\-]+/)?(reel|reels|tv)/[\w\-]+", url))
+
+
 def parse_post_shortcode(url: str) -> str:
     """Извлекает shortcode из URL поста
     URL формат: https://www.instagram.com/p/DaUZM67CK8c/

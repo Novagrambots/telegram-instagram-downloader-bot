@@ -23,8 +23,9 @@ from bot.database.crud import (
 from bot.emojis import E
 from bot.i18n import t
 from bot.keyboards.inline import get_back_keyboard
+from bot.services import ytdlp_fallback
 from bot.services.instagram import DownloadResult, downloader
-from bot.services.posts import download_post, is_post_url
+from bot.services.posts import download_post, is_post_url, is_reel_url
 from bot.services.profile import download_profile_photo
 from bot.services.stories import SessionExpiredError, download_story, is_story_url
 from bot.utils.helpers import (
@@ -90,12 +91,14 @@ async def _process_download(
     status_msg = await message.answer(t("download.processing", lang))
 
     results: list[DownloadResult] = []
+    # фото, в котором не уверены (не смогли проверить, не обложка ли это), не кэшируем
+    cacheable = True
     try:
         # сначала пробуем через Cobalt (работает для всех типов)
         try:
             results = await downloader.download(clean_url)
         except Exception as cobalt_err:
-            # Cobalt не смог — пробуем private API
+            # Cobalt не смог — запасные пути
             if is_story_url(clean_url):
                 logger.warning(f"Cobalt не смог скачать Story, пробуем private API: {cobalt_err}")
                 story_data = await download_story(clean_url, downloader.download_dir)
@@ -105,15 +108,15 @@ async def _process_download(
                     title=story_data["title"],
                 )]
             elif is_post_url(clean_url):
-                logger.warning(f"Cobalt не смог скачать пост, пробуем private API: {cobalt_err}")
-                post_items = await download_post(clean_url, downloader.download_dir)
-                results = [DownloadResult(
-                    file_path=item["file_path"],
-                    media_type=item["media_type"],
-                    title=item["title"],
-                ) for item in post_items]
+                logger.warning(f"Cobalt не смог скачать пост, пробуем yt-dlp: {cobalt_err}")
+                results = await _download_post_fallback(clean_url)
             else:
                 raise
+        else:
+            # одно фото от Cobalt может оказаться обложкой Reels — проверяем
+            if (is_post_url(clean_url) and len(results) == 1
+                    and results[0].media_type == "photo"):
+                results, cacheable = await _replace_cover(clean_url, results)
 
         # проверяем размер каждого файла
         for r in results:
@@ -125,7 +128,7 @@ async def _process_download(
         if len(results) == 1:
             # одиночный файл — отправляем как раньше + кэшируем
             file_id = await _send_media(message, results[0], lang)
-            if file_id:
+            if file_id and cacheable:
                 async with async_session() as session:
                     await save_download(
                         session=session,
@@ -155,6 +158,61 @@ async def _process_download(
     finally:
         if results:
             downloader.cleanup(results)
+
+
+def _to_results(items: list[dict]) -> list[DownloadResult]:
+    return [DownloadResult(
+        file_path=item["file_path"],
+        media_type=item["media_type"],
+        title=item["title"],
+    ) for item in items]
+
+
+async def _download_post_fallback(url: str) -> list[DownloadResult]:
+    """Пост без Cobalt: сначала yt-dlp, потом анонимные сайты и аккаунты"""
+    try:
+        return _to_results(await ytdlp_fallback.download(url, downloader.download_dir))
+    except Exception as e:
+        logger.warning(f"yt-dlp не смог скачать пост, пробуем private API: {e}")
+    return _to_results(await download_post(url, downloader.download_dir))
+
+
+async def _replace_cover(
+    url: str, results: list[DownloadResult]
+) -> tuple[list[DownloadResult], bool]:
+    """Cobalt отдал одно фото. Если в посте есть видео — это обложка: качаем видео.
+    Возвращает (результаты, можно ли кэшировать).
+    """
+    reel = is_reel_url(url)
+    try:
+        videos = await ytdlp_fallback.download(url, downloader.download_dir, need_video=True)
+    except ytdlp_fallback.NoVideoError:
+        if not reel:
+            return results, True  # настоящее фото
+        logger.warning(f"yt-dlp не нашёл видео в Reels {url} — у Cobalt только обложка")
+    except Exception as e:
+        if not reel:
+            # пост /p/ почти всегда фото — отдаём, но в кэш не кладём
+            logger.warning(f"Не удалось проверить фото {url} через yt-dlp: {e}")
+            return results, False
+        logger.warning(f"yt-dlp не скачал Reels {url}, у Cobalt только обложка: {e}")
+    else:
+        logger.info(f"Cobalt отдал обложку вместо видео, заменили через yt-dlp: {url}")
+        downloader.cleanup(results)
+        return _to_results(videos), True
+
+    # Reels, а видео нет: обложку не отправляем, пробуем последний запасной путь
+    downloader.cleanup(results)
+    try:
+        items = _to_results(await download_post(url, downloader.download_dir))
+    except SessionExpiredError:
+        raise  # пусть верхний обработчик предупредит админов
+    except Exception as e:
+        raise RuntimeError(ytdlp_fallback.VIDEO_UNAVAILABLE_ERROR) from e
+    if not any(r.media_type == "video" for r in items):
+        downloader.cleanup(items)
+        raise RuntimeError(ytdlp_fallback.VIDEO_UNAVAILABLE_ERROR)
+    return items, True
 
 
 async def _process_profile(
@@ -326,7 +384,9 @@ def _get_error_text(error: str, lang: str = "ru") -> str:
     """Человеко-понятное сообщение об ошибке"""
     error_lower = error.lower()
 
-    if "session" in error_lower and "авторизация" in error_lower:
+    if error == ytdlp_fallback.VIDEO_UNAVAILABLE_ERROR:
+        return t("error.video_unavailable", lang)
+    elif "session" in error_lower and "авторизация" in error_lower:
         return t("error.session", lang)
     elif ("истории не найдены" in error_lower or "истекли" in error_lower
           or "нет активных историй" in error_lower):

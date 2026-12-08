@@ -349,6 +349,11 @@ TRANSLATIONS = {
         "uz": f"{E['clock']} <b>Kutish vaqti tugadi</b>\n\nBir necha daqiqadan keyin qayta urinib ko'ring.",
         "en": f"{E['clock']} <b>Request timed out</b>\n\nPlease try again in a few minutes.",
     },
+    "error.video_unavailable": {
+        "ru": f"{E['cross']} <b>Не удалось получить видео</b>\n\nInstagram отдал только обложку этого Reels. Попробуй ещё раз позже.",
+        "uz": f"{E['cross']} <b>Videoni olib bo'lmadi</b>\n\nInstagram bu Reels'ning faqat muqovasini berdi. Keyinroq qayta urinib ko'ring.",
+        "en": f"{E['cross']} <b>Couldn't get the video</b>\n\nInstagram returned only the cover of this Reel. Please try again later.",
+    },
     "error.generic": {
         "ru": f"{E['cross']} <b>Не удалось скачать</b>\n\nПопробуй позже или проверь ссылку.",
         "uz": f"{E['cross']} <b>Yuklab olib bo'lmadi</b>\n\nKeyinroq urinib ko'ring yoki havolani tekshiring.",
