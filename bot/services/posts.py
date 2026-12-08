@@ -10,7 +10,7 @@ import uuid
 from instagrapi.exceptions import ClientNotFoundError, MediaNotFound
 
 from bot.services import session_pool as pool
-from bot.services import story_scraper
+from bot.services import story_scraper, ytdlp_fallback
 from bot.services.session_pool import has_any_session, with_rotation
 from bot.services.stories import (
     NO_ACCOUNTS_ERROR,
@@ -97,6 +97,22 @@ async def get_post_media_urls(url: str) -> list[dict]:
     """Возвращает прямые CDN-ссылки медиа поста БЕЗ скачивания (для inline-режима).
     Каждый элемент: {url, media_type, thumb}
     """
+    # yt-dlp первым: анонимные сайты сейчас за капчей, аккаунтов может не быть
+    try:
+        items = []
+        for item in await ytdlp_fallback.extract_urls(url):
+            if item["media_type"] == "video":
+                versions = [{"url": u} for u in item["video_urls"]]
+                item = {
+                    "url": await pick_inline_video_url({"video_versions": versions}),
+                    "media_type": "video",
+                    "thumb": item["thumb"],
+                }
+            items.append(item)
+        return items
+    except Exception as e:
+        logger.warning(f"yt-dlp не дал ссылки на пост {url}: {e}")
+
     try:
         items = await story_scraper.fetch_post(url)
         logger.info(f"Пост {url} получен анонимно ({len(items)} медиа)")

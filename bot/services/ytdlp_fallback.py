@@ -177,3 +177,71 @@ async def download(url: str, download_dir: str, need_video: bool = False) -> lis
             return items
 
     raise last_error or RuntimeError("yt-dlp не смог скачать пост")
+
+
+def _extract_urls_sync(url: str, proxy: str) -> list[dict]:
+    """Только разбор поста, без скачивания — прямые CDN-ссылки для inline-режима"""
+    opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "logger": _QuietLogger(),
+        "ignore_no_formats_error": True,
+        "socket_timeout": 15,
+        "proxy": proxy,
+    }
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(url, download=False, process=False)
+
+    if info.get("_type") == "playlist":
+        entries = [e for e in (info.get("entries") or []) if e]
+    else:
+        entries = [info]
+
+    items: list[dict] = []
+    for entry in entries:
+        # thumbnails идут от маленькой к оригиналу
+        thumbs = [t["url"] for t in (entry.get("thumbnails") or []) if t.get("url")]
+        formats = entry.get("formats") or []
+        if formats:
+            # Telegram по ссылке берёт только цельный mp4 — это прогрессивные
+            # версии (H.264). DASH — отдельные дорожки без звука, не годятся
+            video_urls = [
+                f["url"] for f in formats
+                if f.get("url") and f.get("vcodec") != "none"
+                and not str(f.get("format_id") or "").startswith("dash")
+            ]
+            if video_urls and thumbs:
+                items.append({
+                    "media_type": "video", "video_urls": video_urls, "thumb": thumbs[-1],
+                })
+        elif thumbs:
+            items.append({"media_type": "photo", "url": thumbs[-1], "thumb": thumbs[0]})
+
+    if not items:
+        raise RuntimeError("yt-dlp не нашёл медиа с прямыми ссылками")
+    return items
+
+
+async def extract_urls(url: str) -> list[dict]:
+    """Медиа поста без скачивания. Видео: {media_type, video_urls, thumb},
+    фото: {media_type, url, thumb}. Сначала напрямую, потом через прокси.
+
+    Без общего семафора: inline-запрос ждёт ответа считанные секунды, а семафор
+    могут держать долгие скачивания.
+    """
+    routes = [("напрямую", "")]
+    if settings.instagram_proxy:
+        routes.append(("через прокси", settings.instagram_proxy))
+
+    last_error: Exception | None = None
+    for name, proxy in routes:
+        try:
+            items = await asyncio.to_thread(_extract_urls_sync, url, proxy)
+        except Exception as e:
+            last_error = RuntimeError(_mask(str(e)))
+            logger.warning(f"yt-dlp {name} не разобрал {url}: {last_error}")
+            continue
+        logger.info(f"yt-dlp {name}: ссылки для {url} — {len(items)} медиа")
+        return items
+
+    raise last_error or RuntimeError("yt-dlp не смог разобрать пост")

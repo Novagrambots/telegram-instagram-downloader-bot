@@ -164,7 +164,7 @@ async def inline_download(query: InlineQuery) -> None:
             if results and await _answer(query, results, cache_time=300):
                 return
 
-        # кэша нет — берём прямые CDN-ссылки через private API
+        # кэша нет — берём прямые CDN-ссылки (посты: yt-dlp, потом сайты/аккаунты)
         if is_profile_url(text):
             username = extract_profile_username(text)
             items = [{
